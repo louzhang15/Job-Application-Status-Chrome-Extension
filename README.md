@@ -1,6 +1,14 @@
-# Lane — Job Application Tracker Chrome Extension
+![Lane](docs/thumbnail.png)
+
+# Lane: Job Application Tracker Chrome Extension
 
 A Chrome extension for tracking internship and job applications across recruitment cycles. Built for high-volume applicants who want real stats, not spreadsheets.
+
+## Demo
+
+![Demo](docs/demo.gif)
+
+[Watch the full 36 second video](docs/demo.mp4). The demo runs the standalone web build of the dashboard (`npm run build:web`).
 
 ---
 
@@ -82,3 +90,9 @@ Interviews and offers are **manual-only** — Gmail sync covers applications and
 - Export CSVs regularly via the **Export CSV** button in the dashboard
 - CSVs and personal data files are gitignored — never committed
 - Locked cycle stats are hardcoded in `TRUSTED_CYCLE_OUTCOMES` in `App.tsx` and survive storage resets
+
+---
+
+## Author
+
+Built by [Louis Zhang](https://www.louiszhang.app).
