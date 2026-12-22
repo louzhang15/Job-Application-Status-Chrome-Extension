@@ -15,6 +15,7 @@ import type { Application, ApplicationStatus, GmailAuthDiagnostics, GmailSyncRes
 import type { CycleLayout, CycleSyncState, ManualOutcome, ManualOutcomeType } from '../lib/storage';
 import { addManualOutcome, clearCycleSync, exportApplicationsToCSV, getApplications, getCycleLayout, getCycleSyncState, getGmailSettings, getManualOutcomes, getTrustedOutcomes, importFromCSV, padCycleApplied, removeManualOutcome, saveCycleLayout, saveGmailSettings, saveTrustedOutcomes, seedKnownApplications, updateApplication } from '../lib/storage';
 import { connectGmail, disconnectGmail, getGmailAuthDiagnostics, syncGmail } from '../lib/gmail';
+import { normalizeCycleName } from '../lib/cycles';
 import { SUMMER_2025_KNOWN, SUMMER_2026_KNOWN, WINTER_2026_KNOWN } from '../lib/winter2026Seed';
 
 function timeAgo(iso: string): string {
@@ -181,8 +182,9 @@ function sortCycles(cycles: string[]): string[] {
   });
 }
 
+// Also folds Spring/Fall names into Winter (see lib/cycles.ts), so they never become their own tab.
 function cleanCycleName(cycle: string): string {
-  return cycle.replace(/\s+/g, ' ').trim();
+  return normalizeCycleName(cycle.replace(/\s+/g, ' ').trim());
 }
 
 function cycleKey(cycle: string): string {
@@ -1600,8 +1602,10 @@ export default function App() {
   }
 
   async function handleCreateCycle() {
+    const typed = newCycleName.replace(/\s+/g, ' ').trim();
     const cycle = cleanCycleName(newCycleName);
     if (!cycle) return;
+    const folded = typed.toLowerCase() !== cycle.toLowerCase();
     const nextLayout: CycleLayout = {
       order: uniqueCycles([cycle, ...cycleLayout.order]),
       hidden: cycleLayout.hidden.filter((hidden) => cycleKey(hidden) !== cycleKey(cycle)),
@@ -1613,7 +1617,9 @@ export default function App() {
     setManualCycle(cycle);
     setCycleFilter(cycle);
     setNewCycleName('');
-    setImportNotice(`${cycle} created. Add Gmail labels under ${settings.labelRoot || 'Internships applications'}/${cycle}/Applications and /Rejections, then sync this cycle.`);
+    setImportNotice(folded
+      ? `${typed} is tracked under ${cycle}. Spring, Fall and Autumn terms are combined into Winter.`
+      : `${cycle} created. Add Gmail labels under ${settings.labelRoot || 'Internships applications'}/${cycle}/Applications and /Rejections, then sync this cycle.`);
   }
 
   async function handleMoveCycle(cycle: string, direction: -1 | 1) {
