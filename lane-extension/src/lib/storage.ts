@@ -1,6 +1,7 @@
 import type { Application, ApplicationStatus, GmailSyncSettings, JobSource } from './types';
 import { WINTER_2026_SEED } from './winter2026Seed';
 import type { SeedRecord } from './winter2026Seed';
+import { isCycleAlias, normalizeCycleName } from './cycles';
 
 export const KNOWN_CYCLES = ['Summer 2025', 'Winter 2026', 'Summer 2026'] as const;
 
@@ -40,10 +41,20 @@ export const DEFAULT_GMAIL_SETTINGS: GmailSyncSettings = {
   syncExistingFoldersOnly: true,
 };
 
+// Folds Spring/Fall cycle names into Winter (see cycles.ts). Rows saved under an
+// old name are corrected when read, and stored corrected on the next write.
+function withNormalizedCycles(apps: Application[]): Application[] {
+  return apps.map((app) => (
+    app.recruitment_cycle && isCycleAlias(app.recruitment_cycle)
+      ? { ...app, recruitment_cycle: normalizeCycleName(app.recruitment_cycle) }
+      : app
+  ));
+}
+
 export async function getApplications(): Promise<Application[]> {
   return new Promise((resolve) => {
     chrome.storage.local.get(KEY, (result) => {
-      resolve(result[KEY] ?? []);
+      resolve(withNormalizedCycles(result[KEY] ?? []));
     });
   });
 }
@@ -83,7 +94,7 @@ export async function updateApplication(id: string, updates: Partial<Application
 
 export async function replaceApplications(apps: Application[]): Promise<void> {
   return new Promise((resolve) => {
-    chrome.storage.local.set({ [KEY]: apps }, resolve);
+    chrome.storage.local.set({ [KEY]: withNormalizedCycles(apps) }, resolve);
   });
 }
 
@@ -108,14 +119,16 @@ export async function getGmailSettings(): Promise<GmailSyncSettings> {
       if (typeof saved.lookbackDays === 'number' && saved.lookbackDays < 500) {
         migrated.lookbackDays = 500;
       }
+      migrated.activeCycle = normalizeCycleName(migrated.activeCycle ?? '');
       resolve(migrated);
     });
   });
 }
 
 export async function saveGmailSettings(settings: GmailSyncSettings): Promise<void> {
+  const next = { ...settings, activeCycle: normalizeCycleName(settings.activeCycle ?? '') };
   return new Promise((resolve) => {
-    chrome.storage.local.set({ [GMAIL_SETTINGS_KEY]: settings }, resolve);
+    chrome.storage.local.set({ [GMAIL_SETTINGS_KEY]: next }, resolve);
   });
 }
 
@@ -137,7 +150,10 @@ export async function setCycleSyncForCycle(cycle: string, state: { lastSyncedAt:
 export async function clearCycleSync(cycle: string): Promise<void> {
   const current = await getCycleSyncState();
   const next = { ...current };
-  delete next[cycle];
+  // Also drop the state of labels that are folded into this cycle (e.g. Spring into Winter).
+  Object.keys(next).forEach((key) => {
+    if (key === cycle || normalizeCycleName(key) === cycle) delete next[key];
+  });
   return new Promise((resolve) => {
     chrome.storage.local.set({ [CYCLE_SYNC_KEY]: next }, resolve);
   });
@@ -160,23 +176,26 @@ function dedupeCycles(cycles: string[]): string[] {
   return result;
 }
 
+// A folded name keeps its place in the tab order under the Winter name. A folded
+// name that was hidden is dropped instead, so hiding "Spring 2027" in the past
+// does not hide "Winter 2027" now.
+function normalizeCycleLayout(layout: { order?: string[]; hidden?: string[] }): CycleLayout {
+  return {
+    order: dedupeCycles((layout.order ?? []).map((cycle) => normalizeCycleName(cleanCycleName(cycle)))),
+    hidden: dedupeCycles((layout.hidden ?? []).filter((cycle) => !isCycleAlias(cleanCycleName(cycle)))),
+  };
+}
+
 export async function getCycleLayout(): Promise<CycleLayout> {
   return new Promise((resolve) => {
     chrome.storage.local.get(CYCLE_LAYOUT_KEY, (result) => {
-      const saved = result[CYCLE_LAYOUT_KEY] ?? {};
-      resolve({
-        order: dedupeCycles(saved.order ?? []),
-        hidden: dedupeCycles(saved.hidden ?? []),
-      });
+      resolve(normalizeCycleLayout(result[CYCLE_LAYOUT_KEY] ?? {}));
     });
   });
 }
 
 export async function saveCycleLayout(layout: CycleLayout): Promise<void> {
-  const next: CycleLayout = {
-    order: dedupeCycles(layout.order),
-    hidden: dedupeCycles(layout.hidden),
-  };
+  const next = normalizeCycleLayout(layout);
   return new Promise((resolve) => {
     chrome.storage.local.set({ [CYCLE_LAYOUT_KEY]: next }, resolve);
   });
@@ -185,7 +204,12 @@ export async function saveCycleLayout(layout: CycleLayout): Promise<void> {
 export async function getManualOutcomes(): Promise<ManualOutcome[]> {
   return new Promise((resolve) => {
     chrome.storage.local.get(MANUAL_OUTCOMES_KEY, (result) => {
-      resolve(result[MANUAL_OUTCOMES_KEY] ?? []);
+      const saved: ManualOutcome[] = result[MANUAL_OUTCOMES_KEY] ?? [];
+      resolve(saved.map((outcome) => (
+        outcome.cycle && isCycleAlias(outcome.cycle.trim())
+          ? { ...outcome, cycle: normalizeCycleName(outcome.cycle.trim()) }
+          : outcome
+      )));
     });
   });
 }
@@ -193,7 +217,7 @@ export async function getManualOutcomes(): Promise<ManualOutcome[]> {
 export async function addManualOutcome(input: { cycle: string; company: string; type: ManualOutcomeType }): Promise<ManualOutcome> {
   const outcomes = await getManualOutcomes();
   const company = input.company.trim();
-  const cycle = input.cycle.trim();
+  const cycle = normalizeCycleName(input.cycle.trim());
   const existing = outcomes.find((outcome) =>
     outcome.cycle.trim().toLowerCase() === cycle.toLowerCase() &&
     outcome.company.trim().toLowerCase() === company.toLowerCase() &&
@@ -512,6 +536,9 @@ export async function importFromCSV(csvText: string): Promise<{ imported: number
       const company = row.company;
       const role = row.role;
       if (!company) { errors.push(`Row ${i + 1}: missing company`); continue; }
+      // Fold Spring/Fall names into Winter before matching, so a row exported under
+      // an old name still matches the row that now sits in the Winter cycle.
+      if (row.recruitment_cycle) row.recruitment_cycle = normalizeCycleName(row.recruitment_cycle);
 
       const status = row.status;
       if (status && !VALID_STATUSES.has(status)) {
