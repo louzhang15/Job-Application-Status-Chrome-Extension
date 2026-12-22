@@ -1,5 +1,6 @@
 import type { Application, ApplicationStatus, GmailAuthDiagnostics, GmailSyncHit, GmailSyncResult, GmailSyncSettings } from './types';
 import { getApplications, replaceApplications, getCycleSyncState, setCycleSyncForCycle } from './storage';
+import { normalizeCycleName } from './cycles';
 
 const API_ROOT = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -51,7 +52,10 @@ type GmailDetectedStatus = 'interview' | 'rejected' | 'offer' | 'applied';
 type FolderScanTarget = {
   labelName: string;
   status: GmailDetectedStatus;
+  // Cycle the applications are filed under (Spring/Fall folded into Winter).
   cycle: string;
+  // Cycle name as the Gmail label spells it, e.g. "Spring 2027".
+  labelCycle: string;
 };
 
 function normalizeText(value: string): string {
@@ -308,13 +312,18 @@ function rootAliases(root: string): string[] {
   ].filter(Boolean).map(cleanLabelPart)));
 }
 
-function detectRecruitmentCycle(text: string, fallback: string): string {
+// Season and year as the text names them, e.g. "Spring 2027". Empty when none is found.
+function detectSeasonAndYear(text: string): string {
   const match = text.match(/\b(summer|winter|fall|autumn|spring)\s+(20\d{2})\b/i);
-  if (!match) return fallback;
-  const season = match[1].toLowerCase() === 'autumn'
-    ? 'Fall'
-    : match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
+  if (!match) return '';
+  const season = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
   return `${season} ${match[2]}`;
+}
+
+// Cycle to file an application under. Spring, Fall and Autumn fold into Winter (see cycles.ts).
+function detectRecruitmentCycle(text: string, fallback: string): string {
+  const detected = detectSeasonAndYear(text);
+  return detected ? normalizeCycleName(detected) : fallback;
 }
 
 function labelPathParts(name: string): string[] {
@@ -375,11 +384,13 @@ function getExistingFolderTargets(settings: GmailSyncSettings, labels: GmailLabe
       cycles.add(parts[1]);
     } else if (parts.length === 2) {
       // 2-level label: root/folderWithCycleInName — extract cycle from folder name
-      const detected = detectRecruitmentCycle(parts[1], '');
+      const detected = detectSeasonAndYear(parts[1]);
       if (detected) cycles.add(detected);
     }
   });
   if (settings.activeCycle.trim()) cycles.add(settings.activeCycle.trim());
+  // `cycles` keeps the names as Gmail spells them so the labels still resolve.
+  // Each target is then filed under the folded cycle name.
 
   const targets: FolderScanTarget[] = [];
   cycles.forEach((cycle) => {
@@ -407,7 +418,7 @@ function getExistingFolderTargets(settings: GmailSyncSettings, labels: GmailLabe
     specs.forEach((spec) => {
       const label = resolveExistingLabel(labels, roots, cycle, spec.candidates);
       if (!label) return;
-      targets.push({ labelName: label.name, status: spec.status, cycle });
+      targets.push({ labelName: label.name, status: spec.status, cycle: normalizeCycleName(cycle), labelCycle: cycle });
     });
   });
 
@@ -632,23 +643,25 @@ export async function syncGmail(settings: GmailSyncSettings, options?: { resetCy
     const syncStartedAt = new Date().toISOString();
     const token = await getAuthToken(true);
     const apps = await getApplications();
-    const activeCycle = settings.activeCycle.trim() || 'Summer 2026';
+    const activeCycle = normalizeCycleName(settings.activeCycle.trim()) || 'Summer 2026';
     const lookback = Math.max(1, Math.min(settings.lookbackDays || 180, 730));
     const labels = await listLabels(token);
 
     // Load cycle sync state; clear any cycles being force-reset
     const cycleSyncState = await getCycleSyncState();
     if (options?.resetCycles) {
-      for (const cycle of options.resetCycles) {
-        delete cycleSyncState[cycle];
-      }
+      // A reset of a cycle also resets the labels folded into it (e.g. Spring into Winter).
+      const reset = new Set(options.resetCycles.flatMap((cycle) => [cycle, normalizeCycleName(cycle)]));
+      Object.keys(cycleSyncState).forEach((key) => {
+        if (reset.has(key) || reset.has(normalizeCycleName(key))) delete cycleSyncState[key];
+      });
     }
 
     let folderTargets = settings.syncExistingFoldersOnly
       ? getExistingFolderTargets(settings, labels)
       : [];
     if (settings.activeCycle.trim()) {
-      const activeCycleOnly = settings.activeCycle.trim();
+      const activeCycleOnly = normalizeCycleName(settings.activeCycle.trim());
       folderTargets = folderTargets.filter((target) => target.cycle === activeCycleOnly);
     }
 
@@ -683,7 +696,9 @@ export async function syncGmail(settings: GmailSyncSettings, options?: { resetCy
         if (!label) continue;
 
         // Incremental: use after:EPOCH when cycle was previously synced; full pull on first time
-        const lastSync = cycleSyncState[target.cycle]?.lastSyncedAt;
+        // Keyed by the label's own cycle name: a Spring label folded into Winter
+        // still gets its full first pull, whenever Winter was last synced.
+        const lastSync = cycleSyncState[target.labelCycle]?.lastSyncedAt;
         const query = lastSync
           ? `after:${Math.floor(new Date(lastSync).getTime() / 1000)}`
           : `newer_than:${lookback}d`;
@@ -856,6 +871,11 @@ export async function syncGmail(settings: GmailSyncSettings, options?: { resetCy
       const cu = perCycleUpdated.get(cycle) ?? 0;
       cycleStats[cycle] = { scanned: cs, updated: cu, lastSyncedAt: syncStartedAt };
       await setCycleSyncForCycle(cycle, { lastSyncedAt: syncStartedAt, lastScanned: cs, lastUpdated: cu });
+    }
+    // Labels folded into another cycle record their own sync time too.
+    const foldedLabelCycles = new Set(folderTargets.filter((t) => t.labelCycle !== t.cycle).map((t) => t.labelCycle));
+    for (const labelCycle of foldedLabelCycles) {
+      await setCycleSyncForCycle(labelCycle, { lastSyncedAt: syncStartedAt, lastScanned: 0, lastUpdated: 0 });
     }
 
     const allUpToDate = itemsToProcess.length === 0 && folderTargets.length > 0;

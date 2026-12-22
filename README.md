@@ -15,6 +15,7 @@ A Chrome extension for tracking internship and job applications across recruitme
 ## Features
 
 - **Cycle-based tracking** — organize applications by recruitment cycle (Summer 2025, Winter 2026, Summer 2026, etc.)
+- **Two cycles per year** — Spring, Fall and Autumn terms are combined into Winter, so they never become their own tab (`Spring 2027` → `Winter 2027`, `Fall 2026` → `Winter 2027`)
 - **Gmail sync** — automatically pulls application and rejection emails from Gmail labels into the tracker
 - **Pipeline Sankey chart** — visual flow from applications → interviews → offers / no offer / withdrawn
 - **Outcome dashboard** — locked stats for completed cycles (total applications, interview rate, offer rate, no offer)
@@ -82,6 +83,8 @@ npm run build
 3. In the extension dashboard → Gmail Sync panel → Connect Gmail → Sync
 
 Interviews and offers are **manual-only** — Gmail sync covers applications and rejections only.
+
+Labels named after another term, such as `Internships applications/Spring 2027/Applications`, are still read. Their emails are filed under the matching Winter cycle. The rule lives in `lane-extension/src/lib/cycles.ts`.
 
 ---
 
